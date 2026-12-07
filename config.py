@@ -29,6 +29,10 @@ class Settings:
     CLOUD_PROVIDER: str = os.getenv("CLOUD_PROVIDER", "anthropic")
 
     DEFAULT_CORR: float = float(os.getenv("DEFAULT_CORR", "0.5"))
+    MEDIAN_IQR_METHOD: str = os.getenv("MEDIAN_IQR_METHOD", "luo")
+    MEDIAN_RANGE_METHOD: str = os.getenv("MEDIAN_RANGE_METHOD", "luo")
+    DEFAULT_CI_LEVEL: float = float(os.getenv("DEFAULT_CI_LEVEL", "0.95"))
+    DEFAULT_ICC: float = float(os.getenv("DEFAULT_ICC", "0.20"))
 
     BASE_DIR: Path = Path(__file__).parent
     OUTPUT_DIR: Path = Path(os.getenv("OUTPUT_DIR", str(BASE_DIR / "output")))

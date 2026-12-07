@@ -25,3 +25,6 @@ dependencies = [
 
 [project.scripts]
 data-extractor = "main:main"
+
+[project.optional-dependencies]
+ucum = ["pint>=0.24", "ucumvert>=0.3"]

@@ -2,12 +2,19 @@ CLINICAL_EXTRACTION_PROMPT = """You are a clinical data extraction specialist. E
 
 Extraction Guidelines:
 1. DICHOTOMOUS OUTCOMES: Extract Event and Total numbers only. Do NOT extract percentages.
-2. CONTINUOUS OUTCOMES: Extract Mean and SD. Note whether data is reported as change-from-baseline or post-intervention.
+2. CONTINUOUS OUTCOMES: Extract Mean and SD. Note whether data is reported as change-from-baseline or post-intervention. Also extract the UNIT exactly as reported (e.g. "mg/dL", "mmol/L", "weeks").
 3. BASELINE DATA: Extract baseline Mean and SD when available.
-4. MEDIAN/IQR: If only Median and IQR are reported, extract those and note sample size.
-5. NCT NUMBERS: Look for ClinicalTrials.gov identifiers (NCTxxxxxxxx).
-6. ARM/POPULATION: Identify all intervention arms and note which population/subgroup they apply to.
-7. CHUNKED DOCUMENT: The text below is ONE CHUNK of a longer document (all chunks are processed in order, so the full study is covered). The chunk may start or end mid-section. Extract ONLY values explicitly present in this chunk's text. Never invent or estimate values. If nothing matches in this chunk, return an empty arms list.
+4. DISPERSION: Extract whichever measure of spread is reported - SD, SE (SEM), 95% CI (lower/upper), IQR (Q1/Q3), or range (min/max). Do NOT leave a row with only a mean/median and no dispersion; if no spread is reported, still return the row and set all spread fields to null so it can be flagged.
+5. MEDIAN/IQR: If only Median and IQR are reported, extract median, Q1, Q3 and sample size.
+6. MEDIAN/RANGE: If only Median and Range are reported, extract median, min and max and sample size.
+7. P-VALUES / T-STATISTICS: If a p-value or t-statistic is reported with an effect estimate, extract it; it can be back-converted to an SD.
+8. NCT NUMBERS: Look for ClinicalTrials.gov identifiers (NCTxxxxxxxx).
+9. ARM/POPULATION: Identify all intervention arms by the levels of the independent variable (e.g. treatment vs control, exposure tertiles). Do NOT treat model subgroups such as age or sex strata as separate arms.
+10. ADJUSTED VS CRUDE: Prefer confounder-adjusted effect estimates (often in narrative text) over unadjusted/crude values (often raw tables or 2x2 counts). Note which one you used.
+11. INDEPENDENCE: If several outcome measures or several experimental arms share one control group, extract each separately and note the shared control so the merge step can avoid double-counting.
+12. NON-STANDARD STATISTICS: When group means/SDs are not reported, extract the test statistic and its degrees of freedom (t, F with df1/df2, chi-square), the ANOVA mean squares (MS_between, MS_error, df_error), the full-sample SD, or the regression coefficient and its SE. Also extract ordinal level frequencies when only an ordinal distribution is shown. These allow the harmonizer to recover a standardized effect.
+13. REPEATED FOLLOW-UP: Record the time point for every outcome (e.g. "6 months", "1 year"). Do not merge different follow-up times into one row.
+14. CHUNKED DOCUMENT: The text below is ONE CHUNK of a longer document (all chunks are processed in order, so the full study is covered). The chunk may start or end mid-section. Extract ONLY values explicitly present in this chunk's text. Never invent or estimate values. If nothing matches in this chunk, return an empty arms list.
 
 User-defined extraction variables:
 {variables_json}
@@ -25,19 +32,47 @@ Respond with JSON only in this format:
       "continuous": [
         {{
           "variable": "variable name",
-          "n": number,
+          "n": number or null,
+          "unit": "unit as reported or null",
           "mean": number or null,
           "sd": number or null,
+          "se": number or null,
+          "ci_lower": number or null,
+          "ci_upper": number or null,
+          "ci_level": 0.95,
           "median": number or null,
           "q1": number or null,
           "q3": number or null,
+          "iqr": number or null,
+          "min": number or null,
+          "max": number or null,
+          "p_value": number or null,
+          "t_statistic": number or null,
+          "n2": number or null,
+          "f_statistic": number or null,
+          "df1": number or null,
+          "df2": number or null,
+          "ms_between": number or null,
+          "ms_error": number or null,
+          "df_error": number or null,
+          "chi2": number or null,
+          "covariate_r": number or null,
+          "full_sample_sd": number or null,
+          "regression_b": number or null,
+          "regression_se": number or null,
+          "icc": number or null,
+          "clusters": number or null,
+          "ordinal_counts": [frequency per ordered level] or null,
+          "design": "pretest_posttest" or "cluster" or "logistic" or "ols" or null,
           "baseline_mean": number or null,
           "baseline_sd": number or null,
           "post_mean": number or null,
           "post_sd": number or null,
           "mean_change": number or null,
           "sd_change": number or null,
-          "data_type": "post" or "change" or "median_iqr",
+          "data_type": "post" or "change" or "median_iqr" or "median_range",
+          "timepoint": "e.g. 6 months, 1 year, or null",
+          "adjusted": true or false,
           "source_page": page number or null
         }}
       ],

@@ -9,27 +9,52 @@ from extraction.biostatistics import (
     ContinuousData,
     DichotomousData,
     ExtractionResult,
-    convert_median_iqr_to_mean_sd,
 )
 from extraction.chunker import DEFAULT_CHUNK_CHARS, DEFAULT_OVERLAP_CHARS, build_chunks
 from extraction.prompts import CLINICAL_EXTRACTION_PROMPT, GRAPH_EXTRACTION_PROMPT
+from extraction.units import infer_analyte
 from models.exceptions import ModelQueryError
 from models.router import query_vision_model
 from utils.helpers import logger, save_json, load_json
 
 CONTINUOUS_FIELDS = [
     "n",
+    "unit",
     "mean",
     "sd",
+    "se",
+    "ci_lower",
+    "ci_upper",
     "median",
     "q1",
     "q3",
+    "iqr",
+    "min_value",
+    "max_value",
     "baseline_mean",
     "baseline_sd",
     "post_mean",
     "post_sd",
     "mean_change",
     "sd_change",
+    "adjusted",
+    "n2",
+    "f_statistic",
+    "df1",
+    "df2",
+    "ms_between",
+    "ms_error",
+    "df_error",
+    "chi2",
+    "covariate_r",
+    "full_sample_sd",
+    "regression_b",
+    "regression_se",
+    "icc",
+    "clusters",
+    "ordinal_counts",
+    "design",
+    "timepoint",
 ]
 
 GRAPH_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
@@ -59,6 +84,8 @@ class ExtractionEngine:
         process_graphs: bool = True,
         chunk_chars: int = DEFAULT_CHUNK_CHARS,
         chunk_overlap: int = DEFAULT_OVERLAP_CHARS,
+        estimator: Optional[str] = None,
+        target_units: Optional[dict[str, str]] = None,
     ) -> ExtractionResult:
         result = ExtractionResult(
             study_id=self.markdown_path.stem,
@@ -115,7 +142,10 @@ class ExtractionEngine:
 
         merged = self._merge_arm_results(parsed_chunks)
         if merged.get("arms"):
-            self._populate_arms(merged, result, population_filter, arm_filter)
+            self._populate_arms(
+                merged, result, population_filter, arm_filter,
+                estimator=estimator, target_units=target_units,
+            )
             result.check_mixed_data_types()
             result.check_bias_unequal_baselines()
             result.warnings.extend(
@@ -167,12 +197,13 @@ class ExtractionEngine:
 
     @staticmethod
     def _dedupe_continuous(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        best: dict[tuple[str, str], dict[str, Any]] = {}
-        order: list[tuple[str, str]] = []
+        best: dict[tuple[str, str, str], dict[str, Any]] = {}
+        order: list[tuple[str, str, str]] = []
         for cd in entries:
             variable = (cd.get("variable") or "").strip().lower() or "unspecified"
             data_type = cd.get("data_type") or "post"
-            key = (variable, data_type)
+            timepoint = str(cd.get("timepoint") or "").strip().lower()
+            key = (variable, data_type, timepoint)
             if key not in best:
                 best[key] = cd
                 order.append(key)
@@ -203,6 +234,8 @@ class ExtractionEngine:
         result: ExtractionResult,
         population_filter: Optional[str],
         arm_filter: Optional[str],
+        estimator: Optional[str] = None,
+        target_units: Optional[dict[str, str]] = None,
     ) -> None:
         for arm_data in parsed.get("arms", []):
             arm = Arm(
@@ -218,16 +251,24 @@ class ExtractionEngine:
             if arm_filter and arm_filter.lower() not in arm.label.lower():
                 logger.info(f"Skipping arm '{arm.label}' - arm filter mismatch")
                 continue
-            self._populate_continuous(arm, arm_data.get("continuous", []))
+            self._populate_continuous(
+                arm, arm_data.get("continuous", []),
+                estimator=estimator, target_units=target_units,
+            )
             self._populate_dichotomous(arm, arm_data.get("dichotomous", []))
             result.arms.append(arm)
 
     @staticmethod
-    def _populate_continuous(arm: Arm, continuous_data: list[dict]) -> None:
+    def _populate_continuous(
+        arm: Arm,
+        continuous_data: list[dict],
+        estimator: Optional[str] = None,
+        target_units: Optional[dict[str, str]] = None,
+    ) -> None:
         for cd in continuous_data:
             cont = ContinuousData(
                 group_label=arm.label,
-                n=cd.get("n", 0),
+                n=cd.get("n"),
                 variable=cd.get("variable"),
                 mean=cd.get("mean"),
                 sd=cd.get("sd"),
@@ -242,14 +283,63 @@ class ExtractionEngine:
                 sd_change=cd.get("sd_change"),
                 data_type=cd.get("data_type", "post"),
                 source_page=cd.get("source_page"),
+                unit=cd.get("unit"),
+                se=cd.get("se"),
+                ci_lower=cd.get("ci_lower"),
+                ci_upper=cd.get("ci_upper"),
+                ci_level=cd.get("ci_level") or settings.DEFAULT_CI_LEVEL,
+                iqr=cd.get("iqr"),
+                min_value=(
+                    cd.get("min")
+                    if cd.get("min") is not None
+                    else cd.get("min_value")
+                ),
+                max_value=(
+                    cd.get("max")
+                    if cd.get("max") is not None
+                    else cd.get("max_value")
+                ),
+                p_value=cd.get("p_value"),
+                t_statistic=cd.get("t_statistic"),
+                adjusted=cd.get("adjusted"),
+                n2=cd.get("n2"),
+                f_statistic=cd.get("f_statistic"),
+                df1=cd.get("df1"),
+                df2=cd.get("df2"),
+                ms_between=cd.get("ms_between"),
+                ms_error=cd.get("ms_error"),
+                df_error=cd.get("df_error"),
+                chi2=cd.get("chi2"),
+                covariate_r=cd.get("covariate_r"),
+                full_sample_sd=cd.get("full_sample_sd"),
+                regression_b=cd.get("regression_b"),
+                regression_se=cd.get("regression_se"),
+                icc=cd.get("icc"),
+                clusters=cd.get("clusters"),
+                ordinal_counts=cd.get("ordinal_counts"),
+                design=cd.get("design"),
+                timepoint=cd.get("timepoint"),
             )
             if cont.data_type == "median_iqr" and cont.median is not None:
-                cont.convert_median_iqr()
+                cont.convert_median_iqr(estimator)
+            if cont.data_type == "median_range" and cont.median is not None:
+                cont.convert_median_range(estimator)
             cont.check_baseline_discrepancy()
             if cont.mean is None and cont.mean_change is None:
-                cont.mean = cont.compute_mean_change()
+                cont.mean_change = cont.compute_mean_change()
             if cont.sd is None and cont.sd_change is None:
-                cont.sd = cont.compute_sd_change()
+                cont.sd_change = cont.compute_sd_change()
+            cont.normalize_to_mean_sd(estimator)
+            if target_units and cont.variable and cont.unit:
+                target = target_units.get(cont.variable)
+                if target is None:
+                    for key, value in target_units.items():
+                        if key.lower() in cont.variable.lower():
+                            target = value
+                            break
+                if target and target != cont.unit:
+                    cont.convert_unit(target, infer_analyte(cont.variable))
+            cont.warnings.extend(cont.validate())
             arm.continuous.append(cont)
 
     @staticmethod
@@ -261,6 +351,7 @@ class ExtractionEngine:
                 total=dd.get("total", 0),
                 variable=dd.get("variable"),
                 source_page=dd.get("source_page"),
+                adjusted=dd.get("adjusted"),
             )
             arm.dichotomous.append(dich)
 
@@ -355,11 +446,23 @@ class ExtractionEngine:
                         {
                             "variable": cd.variable or cd.group_label,
                             "n": cd.n,
+                            "unit": cd.unit,
+                            "original_unit": cd.original_unit,
+                            "converted_from": cd.converted_from,
                             "mean": cd.mean,
                             "sd": cd.sd,
+                            "se": cd.se,
+                            "ci_lower": cd.ci_lower,
+                            "ci_upper": cd.ci_upper,
+                            "ci_level": cd.ci_level,
                             "median": cd.median,
                             "q1": cd.q1,
                             "q3": cd.q3,
+                            "iqr": cd.iqr,
+                            "min": cd.min_value,
+                            "max": cd.max_value,
+                            "p_value": cd.p_value,
+                            "t_statistic": cd.t_statistic,
                             "baseline_mean": cd.baseline_mean,
                             "baseline_sd": cd.baseline_sd,
                             "post_mean": cd.post_mean,
@@ -367,6 +470,24 @@ class ExtractionEngine:
                             "mean_change": cd.mean_change,
                             "sd_change": cd.sd_change,
                             "data_type": cd.data_type,
+                            "adjusted": cd.adjusted,
+                            "n2": cd.n2,
+                            "f_statistic": cd.f_statistic,
+                            "df1": cd.df1,
+                            "df2": cd.df2,
+                            "ms_between": cd.ms_between,
+                            "ms_error": cd.ms_error,
+                            "df_error": cd.df_error,
+                            "chi2": cd.chi2,
+                            "covariate_r": cd.covariate_r,
+                            "full_sample_sd": cd.full_sample_sd,
+                            "regression_b": cd.regression_b,
+                            "regression_se": cd.regression_se,
+                            "icc": cd.icc,
+                            "clusters": cd.clusters,
+                            "ordinal_counts": cd.ordinal_counts,
+                            "design": cd.design,
+                            "timepoint": cd.timepoint,
                             "source_page": cd.source_page,
                             "warnings": cd.warnings,
                         }
@@ -378,6 +499,7 @@ class ExtractionEngine:
                             "events": dd.events,
                             "total": dd.total,
                             "risk": dd.risk,
+                            "adjusted": dd.adjusted,
                             "source_page": dd.source_page,
                         }
                         for dd in arm.dichotomous

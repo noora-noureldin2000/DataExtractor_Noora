@@ -146,6 +146,7 @@ def _build_flat_row(
                 row[col] = cd.get("mean")
                 row[f"{col}_SD"] = cd.get("sd")
                 row[f"{col}_N"] = cd.get("n")
+                row[f"{col}_Unit"] = cd.get("unit")
 
         for dd in arm.get("dichotomous", []):
             var_col = dd.get("variable", "")

@@ -6,6 +6,11 @@ from typing import Optional
 from config import settings
 from ingestion.converter import DoclingConverter
 from extraction.engine import ExtractionEngine
+from extraction.harmonize import (
+    export_merged,
+    merge_studies,
+    parse_target_units,
+)
 from models.router import get_available_backends
 from export.template_exporter import export_to_template
 from utils.helpers import logger, timestamp
@@ -15,9 +20,12 @@ def main():
     parser = argparse.ArgumentParser(
         description="DataExtractor_Noora - Clinical Data Extraction from Scientific PDFs"
     )
-    parser.add_argument("pdf", type=str, help="Path to the input PDF file")
     parser.add_argument(
-        "--variables", "-v", nargs="+", required=True,
+        "pdf", nargs="?", default=None,
+        help="Path to the input PDF file (omit when using --merge-results)",
+    )
+    parser.add_argument(
+        "--variables", "-v", nargs="+", required=False,
         help="Variables to extract (e.g., 'age' 'blood_pressure' 'NCT number')",
     )
     parser.add_argument(
@@ -56,6 +64,43 @@ def main():
         "--template-output", type=str, default=None,
         help="Output path for template-populated file (default: ./output/results/{study}_template.xlsx)",
     )
+    parser.add_argument(
+        "--estimator", type=str, default=None,
+        choices=["legacy", "cochrane", "wan", "luo"],
+        help="Estimator for median/IQR -> mean/SD (default: MEDIAN_IQR_METHOD)",
+    )
+    parser.add_argument(
+        "--target-unit", action="append", default=[], metavar="OUTCOME=UNIT",
+        help="Canonical unit to convert an outcome to, e.g. --target-unit glucose=mg/dL"
+             " (repeatable)",
+    )
+    parser.add_argument(
+        "--merge-results", nargs="+", default=None,
+        help="Merge existing *_extraction.json files (or a directory) instead of "
+             "processing a PDF",
+    )
+    parser.add_argument(
+        "--merge-mode", type=str, choices=["md", "smd", "auto"], default="md",
+        help="Continuous effect for the merge step: mean difference, SMD, or "
+             "auto (MD when units agree, SMD otherwise)",
+    )
+    parser.add_argument(
+        "--binary-measure", type=str, choices=["or", "rr", "rd"], default="or",
+        help="Binary effect for the merge step (default: OR)",
+    )
+    parser.add_argument(
+        "--reference-arm", type=str, default=None,
+        help="Substring identifying the control/reference arm for the merge step",
+    )
+    parser.add_argument(
+        "--multi-arm", type=str, choices=["combine", "select", "all"],
+        default="combine",
+        help="How to handle >1 comparison arm sharing a control (default: combine)",
+    )
+    parser.add_argument(
+        "--merge-output", type=str, default=None,
+        help="Directory for merged CSV/JSON output (default: ./output/results)",
+    )
 
     args = parser.parse_args()
 
@@ -65,7 +110,44 @@ def main():
     if args.mode:
         settings.VISION_MODE = args.mode
 
-    pdf_path = Path(args.pdf)
+    target_units = parse_target_units(args.target_unit)
+
+    # Merge-only mode: harmonize previously extracted studies.
+    if args.merge_results:
+        logger.info("Merging extraction results...")
+        merged = merge_studies(
+            args.merge_results,
+            target_units=target_units,
+            estimator=args.estimator,
+            mode=args.merge_mode,
+            binary_measure=args.binary_measure,
+            reference_arm=args.reference_arm,
+            multi_arm=args.multi_arm,
+        )
+        out_dir = Path(args.merge_output) if args.merge_output else settings.RESULTS_DIR
+        records_path, effects_path = export_merged(merged, out_dir)
+        print(f"\n{'='*60}")
+        print(f"Harmonized {merged['studies']} studies")
+        for outcome, payload in merged["outcomes"].items():
+            pooled = payload.get("pooled_continuous")
+            print(
+                f"  - {outcome}: {payload['n_records']} records, "
+                f"units={payload['units'] or 'unreported'}"
+                + (f", pooled={pooled['estimate']:.3f}" if pooled else "")
+            )
+        if merged["warnings"]:
+            print(f"\nWarnings ({len(merged['warnings'])}):")
+            for w in merged["warnings"]:
+                print(f"  ! {w}")
+        print(f"\nRecords: {records_path}")
+        print(f"Effects: {effects_path}")
+        return
+
+    pdf_path = Path(args.pdf) if args.pdf else None
+    if pdf_path is None:
+        parser.error("Provide a PDF path or --merge-results.")
+    if not args.variables:
+        parser.error("--variables/-v is required when extracting a PDF.")
     if not pdf_path.exists():
         logger.error(f"PDF not found: {pdf_path}")
         sys.exit(1)
@@ -105,6 +187,8 @@ def main():
         process_graphs=not args.no_graphs,
         chunk_chars=args.chunk_size,
         chunk_overlap=args.chunk_overlap,
+        estimator=args.estimator,
+        target_units=target_units or None,
     )
 
     # Step 3: Export results as JSON

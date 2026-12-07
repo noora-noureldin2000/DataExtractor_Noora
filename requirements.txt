@@ -13,3 +13,6 @@ httpx>=0.27.0
 # Optional but recommended: fast page classification + per-page markdown for
 # page-aware chunking and scanned-page OCR routing (graceful fallback to PyMuPDF)
 pdf-inspector>=0.2.6
+# Optional: UCUM + pint algebraic unit fallback (extraction/units.py detects it)
+# ucumvert>=0.3
+# pint>=0.24

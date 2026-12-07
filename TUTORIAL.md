@@ -201,6 +201,7 @@ output/
         {
           "variable": "HbA1c",
           "n": 150,
+          "unit": "%",
           "mean": 7.2,
           "sd": 0.8,
           "data_type": "post",
@@ -226,9 +227,10 @@ output/
 | Field | Meaning |
 |-------|---------|
 | `n` | Sample size in this arm |
+| `unit` | Unit exactly as reported (e.g. `mg/dL`, `mmol/L`, `weeks`) |
 | `mean` | Mean value (post-intervention OR change, depending on `data_type`) |
 | `sd` | Standard deviation |
-| `data_type` | `"post"` = post-intervention, `"change"` = change-from-baseline, `"median_iqr"` = converted from median/IQR |
+| `data_type` | `"post"`, `"change"`, `"median_iqr"`, or `"median_range"` |
 | `mean_change` | Explicitly reported change score (if available) |
 | `sd_change` | Explicitly reported SD of change (if available) |
 | `baseline_mean` | Baseline value (helps the engine calculate change) |
@@ -389,6 +391,28 @@ The template output (`.xlsx`) can be loaded directly into:
 - **RevMan** → Save as CSV, import
 - **R (meta package)** → `read.csv("output.csv")`
 - **Python (pymeta)** → `pandas.read_excel("output.xlsx")`
+
+### Phase 6: Harmonize and merge across studies
+
+Do not hand-convert units or summary statistics across studies. Run the
+deterministic harmonization step over all extraction JSONs:
+
+```bash
+python main.py --merge-results ./output/results \
+  --target-unit glucose=mg/dL \
+  --estimator luo \
+  --merge-mode md
+```
+
+- `--target-unit OUTCOME=UNIT` converts every study's result to one canonical unit
+- `--estimator luo|wan|cochrane|hozo|legacy` chooses the formula used when a study reports only median/IQR (or median/range)
+- `--merge-mode md` pools mean differences; `--merge-mode smd` pools Hedges' g when instruments differ; `--merge-mode auto` chooses between them
+- `--binary-measure or|rr|rd` computes binary effects from 2×2 counts
+- `--reference-arm control` pins the comparator; `--multi-arm combine` avoids double-counting a shared control
+- When a study reports only t/F/χ², ANOVA mean squares, a regression coefficient, or ordinal counts, the engine recovers a Hedges' g automatically and reports it under `recovered_effects`
+
+This writes `merged_harmonized.csv`, `merged_effects.csv` (including pooled
+estimates and I²) and `merged_merged.json` with a full conversion audit trail.
 
 ---
 
